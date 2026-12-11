@@ -1,0 +1,68 @@
+name: Build Signed VESSEL APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Decode persistent signing keystore
+        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/vessel-release.jks"
+          echo "VESSEL_KEYSTORE_PATH=${{ runner.temp }}/vessel-release.jks" >> "$GITHUB_ENV"
+
+      - name: Build Signed Release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle assembleRelease --stacktrace
+
+      - name: Prepare Release APK
+        run: |
+          mkdir -p release-out
+          cp app/build/outputs/apk/release/app-release.apk release-out/VESSEL-latest.apk
+          ls -lh release-out/VESSEL-latest.apk
+
+      - name: Upload APK Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VESSEL-Android-APK
+          path: release-out/VESSEL-latest.apk
+
+      - name: Publish Direct Download Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="latest"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-out/VESSEL-latest.apk --clobber
+          else
+            gh release create "$TAG" release-out/VESSEL-latest.apk \
+              --title "VESSEL for Samsung Galaxy A15 (Latest APK)" \
+              --notes "Tap **VESSEL-latest.apk** on your Samsung Galaxy A15 to install or update in-place without losing your local XP, Self-Trust Score, tasks, or anchors."
+          fi
