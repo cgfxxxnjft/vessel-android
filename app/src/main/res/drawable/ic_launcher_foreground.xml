@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Warm Gold Vessel Chalice / V Emblem -->
+    <path
+        android:fillColor="#E5A93B"
+        android:pathData="M34,34 L43,34 L54,66 L65,34 L74,34 L58.5,76 L49.5,76 Z" />
+    <!-- Emerald Spark above the Vessel -->
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M54,22 L57.5,27.5 L54,33 L50.5,27.5 Z" />
+</vector>
