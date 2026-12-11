@@ -1,14 +1,14 @@
 <resources>
     <style name="Theme.Vessel" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#0D0F12</item>
-        <item name="android:statusBarColor">#0D0F12</item>
-        <item name="android:navigationBarColor">#0C0E11</item>
+        <item name="android:windowBackground">#04060A</item>
+        <item name="android:statusBarColor">#04060A</item>
+        <item name="android:navigationBarColor">#070A0F</item>
     </style>
 
     <style name="Theme.Vessel.Popup" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#090A0D</item>
-        <item name="android:statusBarColor">#090A0D</item>
-        <item name="android:navigationBarColor">#090A0D</item>
+        <item name="android:windowBackground">#04060A</item>
+        <item name="android:statusBarColor">#04060A</item>
+        <item name="android:navigationBarColor">#04060A</item>
         <item name="android:windowShowWallpaper">false</item>
     </style>
 </resources>

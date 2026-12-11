@@ -27,6 +27,13 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Extract app version
+        id: ver
+        run: |
+          VNAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          echo "version=$VNAME" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VNAME" >> "$GITHUB_OUTPUT"
+
       - name: Decode persistent signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -43,27 +50,30 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleRelease --stacktrace
 
-      - name: Prepare Release APK
+      - name: Prepare Release APKs
         run: |
           mkdir -p release-out
-          cp app/build/outputs/apk/release/app-release.apk release-out/VESSEL-latest.apk
-          ls -lh release-out/VESSEL-latest.apk
+          cp app/build/outputs/apk/release/app-release.apk "release-out/VESSEL-${{ steps.ver.outputs.tag }}.apk"
+          ls -lh release-out/
 
       - name: Upload APK Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: VESSEL-Android-APK
-          path: release-out/VESSEL-latest.apk
+          name: VESSEL-${{ steps.ver.outputs.tag }}-APK
+          path: release-out/VESSEL-${{ steps.ver.outputs.tag }}.apk
 
-      - name: Publish Direct Download Release
+      - name: Publish Versioned GitHub Release (In-App Updater Ready)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="latest"
+          TAG="${{ steps.ver.outputs.tag }}"
+          APK="release-out/VESSEL-${TAG}.apk"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-out/VESSEL-latest.apk --clobber
+            gh release upload "$TAG" "$APK" --clobber
+            gh release edit "$TAG" --latest
           else
-            gh release create "$TAG" release-out/VESSEL-latest.apk \
-              --title "VESSEL for Samsung Galaxy A15 (Latest APK)" \
-              --notes "Tap **VESSEL-latest.apk** on your Samsung Galaxy A15 to install or update in-place without losing your local XP, Self-Trust Score, tasks, or anchors."
+            gh release create "$TAG" "$APK" \
+              --latest \
+              --title "VESSEL ${TAG} (Samsung Galaxy A15)" \
+              --notes "Lumen x Horizon flagship UI, Done Checklist + Belief Evidence Collector, Natural Auto-Time Voice Capture, 10s Scroll Interrupt, and 1-Tap In-App Updater. Installs in-place over v1 without losing local data."
           fi

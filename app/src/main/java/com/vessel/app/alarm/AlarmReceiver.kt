@@ -65,12 +65,12 @@ class AlarmReceiver : BroadcastReceiver() {
 
         if (kind == "task") {
             val task = state.tasks.firstOrNull { it.id == id && !it.done } ?: return
-            title = if (task.type == "boss") "⚔ Boss Battle" else "⚡ 5-Min Micro-Quest"
+            title = if (task.type == "boss") "VESSEL · Priority Focus" else "VESSEL · 5-Min Quest"
             body = task.title
             isGentle = state.quietMode || task.alertStyle == "gentle"
         } else {
             val anchor = state.anchors.firstOrNull { it.id == id && it.enabled } ?: return
-            title = "✦ ${anchor.label}"
+            title = "VESSEL · ${anchor.label}"
             body = anchor.prompt
             isGentle = state.quietMode || anchor.alertStyle == "gentle"
             // Schedule tomorrow's daily recurrence right away

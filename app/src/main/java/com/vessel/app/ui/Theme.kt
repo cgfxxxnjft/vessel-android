@@ -11,40 +11,45 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 object VesselColors {
-    val Bg = Color(0xFF0D0F12)
-    val BgDeep = Color(0xFF090A0D)
-    val Card = Color(0xFF15181E)
-    val CardBorder = Color(0x18FFFFFF)
-    val BossCard = Color(0xFF1C1613)
-    val BossBorder = Color(0x4AD97706)
-    val TrustCard = Color(0xFF111B17)
-    val TrustBorder = Color(0x3D10B981)
-    val AnchorCard = Color(0xFF141816)
-    val AnchorBorder = Color(0x38D4AF37)
+    // Pure AMOLED Obsidian & Smoked Glass Palette (Lumen x Horizon)
+    val Bg = Color(0xFF04060A)
+    val BgDeep = Color(0xFF020306)
+    val SurfaceCard = Color(0xFF0C1017)
+    val SurfaceElevated = Color(0xFF111620)
+    val SurfaceBronze = Color(0xFF1A140C)
+    val SurfaceEmerald = Color(0xFF0B1813)
+    val BorderHairline = Color(0x16FFFFFF)
+    val BorderGold = Color(0x40EAB84E)
+    val BorderEmerald = Color(0x3D1EE091)
+    val NavBg = Color(0xFF070A0F)
 
-    val Gold = Color(0xFFE5A93B)
-    val GoldSoft = Color(0x28E5A93B)
-    val GoldText = Color(0xFFF6D28B)
-    val Emerald = Color(0xFF10B981)
-    val EmeraldSoft = Color(0x2610B981)
-    val EmeraldText = Color(0xFF6EE7B7)
+    // Luminous Accents
+    val Gold = Color(0xFFEAB84E)
+    val GoldDeep = Color(0xFFC98B22)
+    val GoldSoft = Color(0x24EAB84E)
+    val GoldText = Color(0xFFF6D98E)
 
-    val TextPrimary = Color(0xFFF3F1EC)
-    val TextSecondary = Color(0xFF9CA3AF)
-    val TextMuted = Color(0xFF6B7280)
-    val NavBg = Color(0xFF0B0D10)
+    val Emerald = Color(0xFF1EE091)
+    val EmeraldDeep = Color(0xFF0EA56B)
+    val EmeraldSoft = Color(0x221EE091)
+    val EmeraldText = Color(0xFF6EF5BC)
+
+    // Typography
+    val TextPrimary = Color(0xFFF5F4F0)
+    val TextSecondary = Color(0xFF8D96A5)
+    val TextMuted = Color(0xFF5A6373)
 }
 
 private val VesselDarkScheme = darkColorScheme(
     primary = VesselColors.Gold,
-    onPrimary = Color(0xFF0B0C0E),
+    onPrimary = Color(0xFF07080A),
     secondary = VesselColors.Emerald,
-    onSecondary = Color(0xFF05140E),
+    onSecondary = Color(0xFF04130C),
     background = VesselColors.Bg,
     onBackground = VesselColors.TextPrimary,
-    surface = VesselColors.Card,
+    surface = VesselColors.SurfaceCard,
     onSurface = VesselColors.TextPrimary,
-    surfaceVariant = Color(0xFF1E222A),
+    surfaceVariant = VesselColors.SurfaceElevated,
     onSurfaceVariant = VesselColors.TextSecondary
 )
 
@@ -73,10 +78,6 @@ object DeviceHelpers {
         }
     }
 
-    /**
-     * Opens either the user's saved Custom Gem URL, or launches the Gemini Android app directly
-     * (works with any regular Gemini chat!), falling back cleanly to gemini.google.com in browser.
-     */
     fun openGemini(context: Context, customGemUrl: String) {
         val cleanUrl = customGemUrl.trim()
         if (cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://")) {
@@ -89,7 +90,6 @@ object DeviceHelpers {
             } catch (_: Exception) {}
         }
 
-        // Try native Gemini Android app first
         val launchIntent = context.packageManager.getLaunchIntentForPackage("com.google.android.apps.bard")
         if (launchIntent != null) {
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -99,7 +99,6 @@ object DeviceHelpers {
             } catch (_: Exception) {}
         }
 
-        // Fallback to Gemini web
         try {
             val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://gemini.google.com/app")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

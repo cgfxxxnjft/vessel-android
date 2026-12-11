@@ -13,15 +13,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
 import com.vessel.app.alarm.AlarmReceiver
 import com.vessel.app.alarm.AlarmScheduler
+import com.vessel.app.data.AppUpdater
+import com.vessel.app.data.CloudSyncClient
 import com.vessel.app.data.GeminiParser
+import com.vessel.app.data.UpdateInfo
 import com.vessel.app.data.VesselState
 import com.vessel.app.data.VesselStore
 import com.vessel.app.ui.DeviceHelpers
 import com.vessel.app.ui.PopupActivity
 import com.vessel.app.ui.VesselAppRoot
 import com.vessel.app.ui.VesselTheme
+import kotlinx.coroutines.launch
 import java.util.Calendar
 
 class MainActivity : ComponentActivity() {
@@ -32,6 +37,7 @@ class MainActivity : ComponentActivity() {
     private var clipboardCandidate by mutableStateOf<String?>(null)
     private var lastDismissedClipboard by mutableStateOf<String?>(null)
     private var spokenText by mutableStateOf("")
+    private var availableUpdate by mutableStateOf<UpdateInfo?>(null)
 
     private val voiceLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -49,9 +55,8 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            Toast.makeText(this, "Notifications enabled!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Notifications enabled", Toast.LENGTH_SHORT).show()
         }
-        // Refresh state so Setup checklist re-checks live permissions
         appState = VesselStore.load(this)
     }
 
@@ -65,6 +70,14 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
         maybeTriggerMorningCalmAnchor()
 
+        // Silently check for newer GitHub APK releases on startup
+        lifecycleScope.launch {
+            val found = AppUpdater.checkForUpdate()
+            if (found != null) {
+                availableUpdate = found
+            }
+        }
+
         setContent {
             VesselTheme {
                 VesselAppRoot(
@@ -73,6 +86,8 @@ class MainActivity : ComponentActivity() {
                     incomingSharedText = incomingSharedText,
                     clipboardCandidate = clipboardCandidate,
                     spokenText = spokenText,
+                    availableUpdate = availableUpdate,
+                    onUpdateFound = { availableUpdate = it },
                     onConsumeSpokenText = { spokenText = "" },
                     onHideClipboardBanner = {
                         lastDismissedClipboard = clipboardCandidate
@@ -105,7 +120,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        appState = VesselStore.load(this)
+        val loaded = VesselStore.load(this)
+        appState = loaded
+
+        // Automatic background pull when optional @VESSEL Cloud MCP Sync is configured
+        if (loaded.cloudSyncUrl.startsWith("https://")) {
+            lifecycleScope.launch {
+                CloudSyncClient.syncWithCloud(this@MainActivity, loaded).onSuccess { fresh ->
+                    appState = fresh
+                }
+            }
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -120,8 +145,8 @@ class MainActivity : ComponentActivity() {
             val shared = intent.getStringExtra(Intent.EXTRA_TEXT)
             if (!shared.isNullOrBlank()) {
                 incomingSharedText = shared
-                startTab = 2 // Jump straight to Import tab
-                Toast.makeText(this, "Shared from Gemini — tap Parse & Schedule!", Toast.LENGTH_SHORT).show()
+                startTab = 3 // Sync tab
+                Toast.makeText(this, "Shared from Gemini — tap Parse & Apply", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -158,7 +183,7 @@ class MainActivity : ComponentActivity() {
     private fun launchAndroidVoiceInput() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak a task for VESSEL...")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak a time & task (e.g. At 2:30 call clinic)")
         }
         try {
             voiceLauncher.launch(intent)

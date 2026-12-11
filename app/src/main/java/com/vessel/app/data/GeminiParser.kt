@@ -7,7 +7,10 @@ import java.util.UUID
 
 object GeminiParser {
 
-    private val tagRegex = Regex("^(BOSS|QUEST|ANCHOR|PROMISE|VAULT)\\s*\\|", RegexOption.IGNORE_CASE)
+    private val tagRegex = Regex(
+        "^(BOSS|QUEST|ANCHOR|REPLACE_ANCHORS|PROMISE|REPLACE_PROMISES|VAULT|BELIEF|RECEIPT|DELETE)\\s*\\|",
+        RegexOption.IGNORE_CASE
+    )
 
     fun looksLikeImportBlock(text: String?): Boolean {
         if (text.isNullOrBlank()) return false
@@ -19,6 +22,11 @@ object GeminiParser {
         val anchors = mutableListOf<ConsciousnessAnchor>()
         val promises = mutableListOf<MicroPromise>()
         val vault = mutableListOf<VaultItem>()
+        val receipts = mutableListOf<BeliefReceipt>()
+        val deleteKeywords = mutableListOf<String>()
+        var replaceAnchors = false
+        var replacePromises = false
+        var updatedBelief: String? = null
 
         rawText.lines().forEach { rawLine ->
             val line = cleanLine(rawLine)
@@ -30,7 +38,7 @@ object GeminiParser {
             when (parts[0].uppercase(Locale.US)) {
                 "BOSS" -> {
                     val hasTime = parts.size >= 3
-                    val timeRaw = if (hasTime) parts[1] else "Today"
+                    val timeRaw = if (hasTime) parts[1] else "in 45m"
                     val title = if (hasTime) parts.drop(2).joinToString(" | ") else parts[1]
                     val (millis, display) = parseTimeSpec(timeRaw)
                     tasks.add(
@@ -48,7 +56,7 @@ object GeminiParser {
 
                 "QUEST" -> {
                     val hasTime = parts.size >= 3
-                    val timeRaw = if (hasTime) parts[1] else "Today"
+                    val timeRaw = if (hasTime) parts[1] else "in 30m"
                     val title = if (hasTime) parts.drop(2).joinToString(" | ") else parts[1]
                     val (millis, display) = parseTimeSpec(timeRaw)
                     tasks.add(
@@ -64,24 +72,30 @@ object GeminiParser {
                     )
                 }
 
+                "REPLACE_ANCHORS" -> {
+                    replaceAnchors = true
+                    if (parts.size >= 3) {
+                        val (hour, minute, display) = parseHourMinute(parts[1])
+                        anchors.add(makeAnchor(hour, minute, display, parts.drop(2).joinToString(" | ")))
+                    }
+                }
+
                 "ANCHOR" -> {
                     val hasTime = parts.size >= 3
-                    val timeRaw = if (hasTime) parts[1] else "8:00 AM"
+                    val timeRaw = if (hasTime) parts[1] else "7:30 AM"
                     val prompt = if (hasTime) parts.drop(2).joinToString(" | ") else parts[1]
                     val (hour, minute, display) = parseHourMinute(timeRaw)
-                    anchors.add(
-                        ConsciousnessAnchor(
-                            id = "a_${UUID.randomUUID().toString().take(8)}",
-                            label = if (hour < 11) "Morning Anchor" else if (hour < 17) "Midday Anchor" else "Evening Anchor",
-                            hour = hour,
-                            minute = minute,
-                            displayTime = display,
-                            prompt = prompt,
-                            tradition = "Gemini · Custom Anchor",
-                            alertStyle = "gentle",
-                            enabled = true
-                        )
-                    )
+                    anchors.add(makeAnchor(hour, minute, display, prompt))
+                }
+
+                "REPLACE_PROMISES" -> {
+                    replacePromises = true
+                    if (parts.size >= 2) {
+                        val title = parts[1]
+                        val fb = if (parts.size >= 3) parts.drop(2).joinToString(" | ").removePrefix("Fallback:").trim()
+                        else "Do 20% version on hard days — zero zero-days"
+                        promises.add(MicroPromise("p_${UUID.randomUUID().toString().take(8)}", title, fb))
+                    }
                 }
 
                 "PROMISE" -> {
@@ -95,32 +109,71 @@ object GeminiParser {
                         MicroPromise(
                             id = "p_${UUID.randomUUID().toString().take(8)}",
                             title = title,
-                            fallback = fallback,
-                            streak = 0,
-                            lastStatus = "pending"
+                            fallback = fallback
                         )
                     )
                 }
 
                 "VAULT" -> {
-                    val title = parts.drop(1).joinToString(" | ")
-                    vault.add(
-                        VaultItem(
-                            id = "v_${UUID.randomUUID().toString().take(8)}",
-                            title = title
+                    vault.add(VaultItem("v_${UUID.randomUUID().toString().take(8)}", parts.drop(1).joinToString(" | ")))
+                }
+
+                "BELIEF" -> {
+                    updatedBelief = parts.drop(1).joinToString(" | ")
+                }
+
+                "RECEIPT" -> {
+                    receipts.add(
+                        BeliefReceipt(
+                            id = "r_${UUID.randomUUID().toString().take(8)}",
+                            text = parts.drop(1).joinToString(" | "),
+                            dateKey = VesselStore.todayKey(),
+                            timeLabel = formatTime(System.currentTimeMillis())
                         )
                     )
+                }
+
+                "DELETE" -> {
+                    deleteKeywords.add(parts.drop(1).joinToString(" | "))
                 }
             }
         }
 
-        return ParsedImportResult(tasks, anchors, promises, vault)
+        return ParsedImportResult(
+            tasks = tasks,
+            anchors = anchors,
+            replaceAnchors = replaceAnchors,
+            promises = promises,
+            replacePromises = replacePromises,
+            vault = vault,
+            updatedBelief = updatedBelief,
+            receipts = receipts,
+            deleteTaskKeywords = deleteKeywords
+        )
+    }
+
+    private fun makeAnchor(hour: Int, minute: Int, display: String, prompt: String): ConsciousnessAnchor {
+        val label = when {
+            hour < 11 -> "Morning Calm Anchor"
+            hour < 17 -> "Midday Restriction Pause"
+            else -> "Evening Presence Anchor"
+        }
+        return ConsciousnessAnchor(
+            id = "a_${UUID.randomUUID().toString().take(8)}",
+            label = label,
+            hour = hour,
+            minute = minute,
+            displayTime = display,
+            prompt = prompt,
+            tradition = "Gemini · Custom",
+            alertStyle = "gentle",
+            enabled = true
+        )
     }
 
     private fun cleanLine(raw: String): String {
         var s = raw.trim()
         if (s.startsWith("```")) return ""
-        // Strip leading bullets, numbering, or bold markdown wrappers
         s = s.replace(Regex("^[-*•]+\\s*"), "")
         s = s.replace(Regex("^\\d+[.)]\\s*"), "")
         s = s.replace("**", "").replace("__", "").replace("`", "")
@@ -131,7 +184,6 @@ object GeminiParser {
         val clean = spec.trim().lowercase(Locale.US)
         val now = Calendar.getInstance()
 
-        // Relative formats like "in 15m", "+30m", "in 2h"
         val relMin = Regex("(?:in\\s+|\\+)(\\d+)\\s*(m|min|mins|minute|minutes)").find(clean)
         if (relMin != null) {
             val mins = relMin.groupValues[1].toIntOrNull() ?: 15
@@ -178,7 +230,6 @@ object GeminiParser {
             return Triple(h, m, formatHourMinute(h, m))
         }
 
-        // Named shortcuts
         return when {
             s.contains("morning") -> Triple(7, 30, "7:30 AM")
             s.contains("noon") || s.contains("midday") -> Triple(12, 30, "12:30 PM")

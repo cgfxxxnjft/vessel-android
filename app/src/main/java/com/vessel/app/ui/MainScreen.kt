@@ -2,8 +2,10 @@ package com.vessel.app.ui
 
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,10 +13,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -32,7 +35,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vessel.app.data.CloudSyncClient
 import com.vessel.app.data.GeminiParser
+import com.vessel.app.data.UpdateInfo
 import com.vessel.app.data.VesselState
 import com.vessel.app.data.VesselStore
 
@@ -43,6 +48,8 @@ fun VesselAppRoot(
     incomingSharedText: String,
     clipboardCandidate: String?,
     spokenText: String,
+    availableUpdate: UpdateInfo?,
+    onUpdateFound: (UpdateInfo?) -> Unit,
     onConsumeSpokenText: () -> Unit,
     onHideClipboardBanner: () -> Unit,
     onStartVoiceCapture: () -> Unit,
@@ -54,21 +61,31 @@ fun VesselAppRoot(
     var selectedTab by remember(startTab) { mutableIntStateOf(startTab) }
     var pasteBuffer by remember(incomingSharedText) { mutableStateOf(incomingSharedText) }
 
+    val (todayDone, todayTotal) = remember(state) { VesselStore.todayTaskRatio(state) }
+
     Scaffold(
         containerColor = VesselColors.Bg,
         topBar = {
-            TopStatusBar(
+            LumenTopBar(
+                tab = selectedTab,
+                todayDone = todayDone,
+                todayTotal = todayTotal,
                 state = state,
+                availableUpdate = availableUpdate,
+                onTapUpdate = { selectedTab = 3 },
                 onSwitchMode = {
                     val next = VesselStore.update(ctx) { it.copy(quietMode = !it.quietMode) }
                     onUpdateState(next)
-                    val label = if (next.quietMode) "Gentle Mode ON" else "Strong Alarm ON"
-                    Toast.makeText(ctx, label, Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        ctx,
+                        if (next.quietMode) "Gentle Mode ON" else "Strong Alarm Default ON",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             )
         },
         bottomBar = {
-            BottomTabStrip(current = selectedTab, onPick = { selectedTab = it })
+            LumenBottomNav(current = selectedTab, onPick = { selectedTab = it })
         }
     ) { insets ->
         Column(
@@ -77,10 +94,10 @@ fun VesselAppRoot(
                 .padding(insets)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             when (selectedTab) {
-                0 -> FocusTab(
+                0 -> TodayTab(
                     context = ctx,
                     state = state,
                     detectedClipboardImport = clipboardCandidate,
@@ -90,10 +107,10 @@ fun VesselAppRoot(
                     onQuickImportClipboard = { raw ->
                         val parsed = GeminiParser.parse(raw)
                         if (parsed.totalCount > 0) {
-                            val next = applyParsedImport(ctx, parsed)
+                            val next = CloudSyncClient.applyParsedChanges(ctx, state, parsed)
                             onUpdateState(next)
                             onHideClipboardBanner()
-                            Toast.makeText(ctx, "Scheduled ${parsed.totalCount} items!", Toast.LENGTH_LONG).show()
+                            Toast.makeText(ctx, "Synced ${parsed.totalCount} updates from Gemini!", Toast.LENGTH_LONG).show()
                         }
                     },
                     onDismissClipboardBanner = onHideClipboardBanner,
@@ -101,118 +118,154 @@ fun VesselAppRoot(
                     onLaunchPopup = onOpenPopup
                 )
 
-                1 -> AnchorsTab(
+                1 -> DoneTab(
+                    context = ctx,
+                    state = state,
+                    onStateChanged = onUpdateState
+                )
+
+                2 -> MindTab(
                     context = ctx,
                     state = state,
                     onStateChanged = onUpdateState,
                     onLaunchPopup = onOpenPopup
                 )
 
-                2 -> ImportTab(
+                else -> SyncSetupTab(
                     context = ctx,
                     state = state,
                     importText = pasteBuffer,
+                    availableUpdate = availableUpdate,
                     onImportTextChange = { pasteBuffer = it },
+                    onUpdateFound = onUpdateFound,
+                    onRequestNotifPermission = onAskNotificationPermission,
+                    onStateChanged = onUpdateState,
                     onImportComplete = { next, count ->
                         onUpdateState(next)
                         pasteBuffer = ""
                         selectedTab = 0
-                        Toast.makeText(ctx, "Scheduled $count items!", Toast.LENGTH_LONG).show()
+                        Toast.makeText(ctx, "Applied $count updates!", Toast.LENGTH_LONG).show()
                     }
                 )
-
-                else -> SetupTab(
-                    context = ctx,
-                    state = state,
-                    onRequestNotifPermission = onAskNotificationPermission,
-                    onStateChanged = onUpdateState
-                )
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
         }
     }
 }
 
 @Composable
-private fun TopStatusBar(state: VesselState, onSwitchMode: () -> Unit) {
-    val cap = state.xpForNextLevel()
-    val ratio = (state.xp.toFloat() / cap.toFloat()).coerceIn(0f, 1f)
+private fun LumenTopBar(
+    tab: Int,
+    todayDone: Int,
+    todayTotal: Int,
+    state: VesselState,
+    availableUpdate: UpdateInfo?,
+    onTapUpdate: () -> Unit,
+    onSwitchMode: () -> Unit
+) {
+    val heading = when (tab) {
+        0 -> "Today"
+        1 -> "Done"
+        2 -> "Mind"
+        else -> "Sync"
+    }
+    val subtitle = when (tab) {
+        0 -> "${VesselStore.shortWeekdayHeader()} · $todayDone of $todayTotal Complete"
+        1 -> "${state.selfTrust} Self-Trust · Proof Wall"
+        2 -> "Presence · Micro-Promises · Rescue"
+        else -> if (state.cloudSyncUrl.isNotBlank()) "Cloud Sync & A15 Setup" else "Gemini Bridge & A15 Setup"
+    }
 
-    Surface(color = Color(0xFF101216), shadowElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+    Surface(color = VesselColors.Bg, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("LVL ${state.level}", color = VesselColors.Gold, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        Text("·", color = VesselColors.TextMuted)
-                        Text(state.rankTitle(), color = VesselColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    }
-                    Text("${state.xp} / $cap XP", color = VesselColors.TextSecondary, fontSize = 11.sp)
+                    Text(
+                        text = heading,
+                        color = VesselColors.TextPrimary,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = (-0.5).sp
+                    )
+                    Text(
+                        text = subtitle,
+                        color = VesselColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        color = if (state.quietMode) VesselColors.EmeraldSoft else VesselColors.GoldSoft,
-                        shape = RoundedCornerShape(99.dp),
-                        modifier = Modifier.clickable { onSwitchMode() }
-                    ) {
-                        Text(
-                            text = if (state.quietMode) "Gentle" else "Strong",
-                            color = if (state.quietMode) VesselColors.EmeraldText else VesselColors.GoldText,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (availableUpdate != null) {
+                        Surface(
+                            color = VesselColors.EmeraldSoft,
+                            shape = RoundedCornerShape(99.dp),
+                            border = BorderStroke(1.dp, VesselColors.BorderEmerald),
+                            modifier = Modifier.clickable { onTapUpdate() }
+                        ) {
+                            Text(
+                                "v${availableUpdate.versionName}",
+                                color = VesselColors.EmeraldText,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
                     }
 
                     Surface(
-                        color = VesselColors.EmeraldSoft,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, VesselColors.TrustBorder)
+                        color = VesselColors.SurfaceCard,
+                        shape = RoundedCornerShape(99.dp),
+                        border = BorderStroke(1.dp, VesselColors.BorderHairline),
+                        modifier = Modifier.clickable { onSwitchMode() }
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text("◆", color = VesselColors.Emerald, fontSize = 12.sp)
-                            Text("Trust ${state.selfTrust}", color = VesselColors.EmeraldText, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (state.quietMode) VesselColors.Emerald else VesselColors.Gold)
+                            )
+                            Text(
+                                text = if (state.quietMode) "Gentle" else "Strong",
+                                color = VesselColors.TextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
             }
-
-            LinearProgressIndicator(
-                progress = { ratio },
-                modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(99.dp)),
-                color = VesselColors.Gold,
-                trackColor = Color(0x16FFFFFF)
-            )
         }
     }
 }
 
 @Composable
-private fun BottomTabStrip(current: Int, onPick: (Int) -> Unit) {
+private fun LumenBottomNav(current: Int, onPick: (Int) -> Unit) {
     val items = listOf(
-        Triple(0, "⚔", "Focus"),
-        Triple(1, "✦", "Anchors"),
-        Triple(2, "⇣", "Import"),
-        Triple(3, "⚙", "A15 Setup")
+        Triple(0, VesselGlyph.TODAY, "Today"),
+        Triple(1, VesselGlyph.CHECK, "Done"),
+        Triple(2, VesselGlyph.SPARKLE, "Mind"),
+        Triple(3, VesselGlyph.SYNC, "Sync")
     )
-    Surface(color = VesselColors.NavBg, border = BorderStroke(1.dp, VesselColors.CardBorder)) {
+
+    Surface(
+        color = VesselColors.NavBg,
+        border = BorderStroke(1.dp, VesselColors.BorderHairline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
-            items.forEach { (idx, glyph, name) ->
+            items.forEach { (idx, glyph, label) ->
                 val active = current == idx
                 Surface(
                     color = if (active) VesselColors.GoldSoft else Color.Transparent,
@@ -222,14 +275,18 @@ private fun BottomTabStrip(current: Int, onPick: (Int) -> Unit) {
                     Column(
                         modifier = Modifier.padding(vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(glyph, fontSize = 16.sp, color = if (active) VesselColors.GoldText else VesselColors.TextSecondary)
+                        VesselIcon(
+                            glyph = glyph,
+                            color = if (active) VesselColors.GoldText else VesselColors.TextMuted,
+                            size = 18.dp
+                        )
                         Text(
-                            name,
+                            text = label,
+                            color = if (active) VesselColors.GoldText else VesselColors.TextMuted,
                             fontSize = 11.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) VesselColors.GoldText else VesselColors.TextSecondary
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
                         )
                     }
                 }

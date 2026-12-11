@@ -8,6 +8,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 object VesselStore {
 
@@ -15,6 +16,13 @@ object VesselStore {
     private val lock = Any()
 
     fun todayKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    fun dayKeyOffset(daysBack: Int): String {
+        val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -daysBack) }
+        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
+    }
+
+    fun shortWeekdayHeader(): String = SimpleDateFormat("EEEE", Locale.US).format(Date())
 
     fun load(context: Context): VesselState = synchronized(lock) {
         val file = File(context.filesDir, FILE_NAME)
@@ -27,7 +35,7 @@ object VesselStore {
             val raw = file.readText()
             val state = fromJson(JSONObject(raw))
             refreshDailyPromises(state)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             val fallback = createStarterState()
             saveInternal(file, fallback)
             fallback
@@ -46,6 +54,131 @@ object VesselStore {
         updated
     }
 
+    fun completeTask(state: VesselState, taskId: String, method: String = "done"): VesselState {
+        val task = state.tasks.firstOrNull { it.id == taskId } ?: return state
+        if (task.done) return state
+        val now = System.currentTimeMillis()
+        val today = todayKey()
+        val timeLabel = GeminiParser.formatTime(now)
+
+        val updatedTasks = state.tasks.map {
+            if (it.id == taskId) {
+                it.copy(
+                    done = true,
+                    completedAtMillis = now,
+                    completedDate = today,
+                    completionMethod = method
+                )
+            } else it
+        }
+
+        val entry = CompletionEntry(
+            id = "c_${UUID.randomUUID().toString().take(8)}",
+            taskId = task.id,
+            title = task.title,
+            category = task.type,
+            method = method,
+            dateKey = today,
+            timeLabel = timeLabel,
+            timestamp = now
+        )
+
+        val counts = state.stats.dailyCounts.toMutableMap()
+        counts[today] = (counts[today] ?: 0) + 1
+
+        val bumped = awardRewards(state, task.xp, 1)
+        return bumped.copy(
+            tasks = updatedTasks,
+            completionLog = (listOf(entry) + state.completionLog).take(120),
+            stats = state.stats.copy(
+                completed = state.stats.completed + 1,
+                lockIns = state.stats.lockIns + if (method == "lockin") 1 else 0,
+                dailyCounts = counts
+            )
+        )
+    }
+
+    fun restoreTask(state: VesselState, taskId: String): VesselState {
+        val target = state.tasks.firstOrNull { it.id == taskId } ?: return state
+        if (!target.done) return state
+        val counts = state.stats.dailyCounts.toMutableMap()
+        val key = target.completedDate.ifBlank { todayKey() }
+        val prev = counts[key] ?: 0
+        if (prev > 0) counts[key] = prev - 1
+
+        return state.copy(
+            tasks = state.tasks.map {
+                if (it.id == taskId) it.copy(done = false, completedAtMillis = 0L, completedDate = "", completionMethod = "") else it
+            },
+            completionLog = state.completionLog.filterNot { it.taskId == taskId && it.dateKey == key },
+            stats = state.stats.copy(
+                completed = (state.stats.completed - 1).coerceAtLeast(0),
+                dailyCounts = counts
+            )
+        )
+    }
+
+    fun completePromise(state: VesselState, promiseId: String, mode: String): VesselState {
+        val promise = state.promises.firstOrNull { it.id == promiseId } ?: return state
+        val now = System.currentTimeMillis()
+        val today = todayKey()
+        val counts = state.stats.dailyCounts.toMutableMap()
+        counts[today] = (counts[today] ?: 0) + 1
+
+        val entry = CompletionEntry(
+            id = "c_${UUID.randomUUID().toString().take(8)}",
+            taskId = promise.id,
+            title = if (mode == "fallback") "${promise.title} (Day-3 Save)" else promise.title,
+            category = "promise",
+            method = mode,
+            dateKey = today,
+            timeLabel = GeminiParser.formatTime(now),
+            timestamp = now
+        )
+
+        val bumped = awardRewards(state, if (mode == "full") 30 else 15, 1)
+        return bumped.copy(
+            promises = state.promises.map {
+                if (it.id == promiseId) {
+                    it.copy(streak = it.streak + 1, lastStatus = mode, lastDoneDate = today)
+                } else it
+            },
+            completionLog = (listOf(entry) + state.completionLog).take(120),
+            stats = state.stats.copy(
+                fallbacksUsed = state.stats.fallbacksUsed + if (mode == "fallback") 1 else 0,
+                dailyCounts = counts
+            )
+        )
+    }
+
+    fun completeAnchor(state: VesselState, anchor: ConsciousnessAnchor): VesselState {
+        val now = System.currentTimeMillis()
+        val today = todayKey()
+        val counts = state.stats.dailyCounts.toMutableMap()
+        counts[today] = (counts[today] ?: 0) + 1
+
+        val entry = CompletionEntry(
+            id = "c_${UUID.randomUUID().toString().take(8)}",
+            taskId = anchor.id,
+            title = anchor.label,
+            category = "anchor",
+            method = "received",
+            dateKey = today,
+            timeLabel = GeminiParser.formatTime(now),
+            timestamp = now
+        )
+
+        val bumped = awardRewards(state, 10, 0)
+        return bumped.copy(
+            lastMorningAnchorDate = if (anchor.hour < 11) today else state.lastMorningAnchorDate,
+            completionLog = (listOf(entry) + state.completionLog).take(120),
+            stats = state.stats.copy(
+                anchorsReceived = state.stats.anchorsReceived + 1,
+                dailyCounts = counts
+            )
+        )
+    }
+
     fun awardRewards(state: VesselState, xpGain: Int, trustGain: Int): VesselState {
         var xp = state.xp + xpGain
         var level = state.level
@@ -53,39 +186,81 @@ object VesselStore {
             xp -= (100 + level * 50)
             level += 1
         }
-        return state.copy(
-            xp = xp,
-            level = level,
-            selfTrust = state.selfTrust + trustGain
-        )
+        return state.copy(xp = xp, level = level, selfTrust = state.selfTrust + trustGain)
     }
 
+    /**
+     * Returns (doneToday, totalToday) combining active + today's completed tasks & daily promises.
+     */
+    fun todayTaskRatio(state: VesselState): Pair<Int, Int> {
+        val today = todayKey()
+        val doneTasksToday = state.tasks.count { it.done && it.completedDate == today }
+        val activeTasks = state.tasks.count { !it.done }
+        val donePromisesToday = state.promises.count { it.lastStatus != "pending" && it.lastDoneDate == today }
+        val pendingPromises = state.promises.count { !(it.lastStatus != "pending" && it.lastDoneDate == today) }
+
+        val done = doneTasksToday + donePromisesToday
+        val total = (done + activeTasks + pendingPromises).coerceAtLeast(1)
+        return done to total
+    }
+
+    /**
+     * Returns 7-day Mon..Sun counts (label, count, isToday) for Horizon Energy Capsules & Lumen Wave.
+     */
+    fun weeklyCapsuleSeries(state: VesselState): List<Triple<String, Int, Boolean>> {
+        val todayCal = Calendar.getInstance()
+        val todayStr = todayKey()
+        // Find Monday of current week
+        val cal = Calendar.getInstance().apply {
+            firstDayOfWeek = Calendar.MONDAY
+            set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
+            if (timeInMillis > todayCal.timeInMillis) {
+                add(Calendar.DAY_OF_YEAR, -7)
+            }
+        }
+        val labels = listOf("M", "T", "W", "T", "F", "S", "S")
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        return labels.mapIndexed { idx, lbl ->
+            val d = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, idx) }
+            val key = sdf.format(d.time)
+            val count = state.stats.dailyCounts[key] ?: 0
+            Triple(lbl, count, key == todayStr)
+        }
+    }
+
+    fun weeklyDoneCount(state: VesselState): Int = weeklyCapsuleSeries(state).sumOf { it.second }
+
     fun buildWeeklyPulse(state: VesselState): String {
+        val (dDone, dTotal) = todayTaskRatio(state)
+        val wDone = weeklyDoneCount(state)
         val activeBoss = state.tasks.firstOrNull { it.type == "boss" && !it.done }
         val topExcuse = state.stats.excuses.entries.maxByOrNull { it.value }
-        val keptToday = state.promises.count { it.lastStatus != "pending" }
         return buildString {
-            appendLine("VESSEL WEEKLY PULSE (Local Zero-Hallucination Telemetry):")
-            appendLine("• Level ${state.level} (${state.rankTitle()}) | Self-Trust Score: ${state.selfTrust}")
+            appendLine("VESSEL WEEKLY PULSE (Local Zero-Hallucination Data):")
+            appendLine("• Today: $dDone/$dTotal | This Week: $wDone/${state.weeklyGoal} | Self-Trust Score: ${state.selfTrust}")
             appendLine("• Quests Done: ${state.stats.completed} | 5-Min Lock-Ins: ${state.stats.lockIns} | Skips: ${state.stats.skipped}")
-            appendLine("• Micro-Promises Today: $keptToday/${state.promises.size} kept (Day-3 fallbacks used: ${state.stats.fallbacksUsed})")
-            appendLine("• Consciousness Anchors Received: ${state.stats.anchorsReceived}")
+            appendLine("• Day-3 Fallbacks Saved: ${state.stats.fallbacksUsed} | Anchors: ${state.stats.anchorsReceived} | Scroll Resets: ${state.stats.scrollResets}")
+            appendLine("• Active Belief: \"${state.activeBelief}\" (${state.beliefReceipts.size} receipts logged)")
             appendLine("• Top Resistance Blocker: ${if (topExcuse != null) "${topExcuse.key} (${topExcuse.value}x)" else "None logged yet"}")
-            appendLine("• Active Boss Battle: ${activeBoss?.title ?: "Arena Cleared!"}")
-            append("Using my context, give me 1 sharp shadow insight and 3 tiny upgrades for next week (plus any updated VESSEL import lines).")
+            appendLine("• Active Boss Battle: ${activeBoss?.title ?: "Arena Cleared"}")
+            append("Give me 1 sharp shadow insight and updated VESSEL sync lines (BOSS / QUEST / ANCHOR / PROMISE / BELIEF) for next week.")
         }
     }
 
     fun universalGeminiPrompt(): String = """
-Sort everything I'm about to brain-dump into a clean VESSEL app import block (no walls of text).
-Output ONLY a code block using these exact pipe-separated lines:
-BOSS | <Time e.g. 2:00 PM> | <1-2 high-stakes tasks max>
+Talk through my day/goals with me, then output a clean VESSEL sync block (zero fluff, no long walls of text).
+When ready to update my app, include a code block using these exact pipe-separated commands:
+BOSS | <Time e.g. 2:30 PM> | <1-2 high-stakes tasks max>
 QUEST | <Time e.g. 5:30 PM> | <5-minute micro-tasks>
-ANCHOR | <Time e.g. 7:30 AM> | <Short 5-second calm / Kabbalah / Islamic intention reminder>
-PROMISE | <Small daily habit> | <Day-3 If-Then fallback>
-VAULT | <Big backlog items to keep hidden out of sight>
+ANCHOR | <Time e.g. 7:30 AM> | <Short 5-second calm / Kabbalah / Islamic presence anchor>
+REPLACE_ANCHORS | <Time> | <Replaces old anchors with a fresh customized set>
+PROMISE | <Small daily promise> | <Day-3 If-Then fallback>
+BELIEF | <1 active identity belief to collect evidence for>
+RECEIPT | <1 real win proving the belief today>
+VAULT | <Big backlog item to keep hidden out of sight>
+DELETE | <Keyword of any task to remove>
 
-Here is my brain dump:
+Here is what is on my mind:
 """.trimIndent()
 
     private fun refreshDailyPromises(state: VesselState): VesselState {
@@ -101,19 +276,22 @@ Here is my brain dump:
     private fun createStarterState(): VesselState {
         val in1Hr = Calendar.getInstance().apply { add(Calendar.HOUR_OF_DAY, 1); set(Calendar.SECOND, 0) }.timeInMillis
         val in2Hr = Calendar.getInstance().apply { add(Calendar.HOUR_OF_DAY, 2); set(Calendar.SECOND, 0) }.timeInMillis
+        val today = todayKey()
 
         return VesselState(
             xp = 0,
             level = 1,
             selfTrust = 1,
+            weeklyGoal = 24,
             quietMode = false,
             morningFirstOpenEnabled = true,
             lastMorningAnchorDate = "",
             gemUrl = "",
+            activeBelief = "When I give myself my word, it gets done.",
             tasks = listOf(
                 VesselTask(
                     id = "t_starter_boss",
-                    title = "Brain-dump today's tasks in Gemini & paste into VESSEL",
+                    title = "Priority Focus — 5-minute start on top task",
                     type = "boss",
                     displayTime = GeminiParser.formatTime(in1Hr),
                     scheduledMillis = in1Hr,
@@ -122,7 +300,7 @@ Here is my brain dump:
                 ),
                 VesselTask(
                     id = "t_starter_quest",
-                    title = "5-min room reset (stop at zero guilt-free)",
+                    title = "5-minute room & desk reset (stop at zero guilt-free)",
                     type = "quest",
                     displayTime = GeminiParser.formatTime(in2Hr),
                     scheduledMillis = in2Hr,
@@ -131,8 +309,8 @@ Here is my brain dump:
                 )
             ),
             vault = listOf(
-                VaultItem("v_ig", "Instagram Saved Folders — 10-min Lore Raid (hidden until chosen)"),
-                VaultItem("v_edu", "Educational backlog & saved videos")
+                VaultItem("v_saved", "Saved social folders — 10-min Lore Raid (hidden until chosen)"),
+                VaultItem("v_edu", "Educational backlog & saved courses")
             ),
             promises = listOf(
                 MicroPromise(
@@ -142,9 +320,9 @@ Here is my brain dump:
                     streak = 0
                 ),
                 MicroPromise(
-                    id = "p_fajr",
-                    title = "Fajr Presence Micro-Step",
-                    fallback = "Set alarm across room + 10s sincere niyyah before sleep",
+                    id = "p_morning_prayer",
+                    title = "Morning Prayer Presence Step",
+                    fallback = "Alarm across room + 10s sincere intention before sleep",
                     streak = 0
                 )
             ),
@@ -155,18 +333,18 @@ Here is my brain dump:
                     hour = 7,
                     minute = 30,
                     displayTime = "7:30 AM",
-                    prompt = "Slow down. You don't have to solve the whole day or force Yoga Nidra right now. Take 1 deep breath, set 1 calm niyyah, and choose presence over autopilot.",
-                    tradition = "Morning · De-Overthink",
+                    prompt = "Slow down. You do not have to solve the whole day right now. Take one slow breath, set one calm intention, and choose presence over autopilot.",
+                    tradition = "Morning · Presence",
                     alertStyle = "gentle",
                     enabled = true
                 ),
                 ConsciousnessAnchor(
-                    id = "a_kabbalah_pause",
+                    id = "a_restriction",
                     label = "Midday Restriction Pause",
                     hour = 13,
                     minute = 30,
                     displayTime = "1:30 PM",
-                    prompt = "Pause 3 seconds before reacting or grabbing your feed. Restriction expands your vessel and invites higher destiny.",
+                    prompt = "Pause 3 seconds before reacting or grabbing a feed. Restriction expands your vessel and invites clarity.",
                     tradition = "Kabbalah · Restriction",
                     alertStyle = "gentle",
                     enabled = true
@@ -177,13 +355,13 @@ Here is my brain dump:
                     hour = 18,
                     minute = 30,
                     displayTime = "6:30 PM",
-                    prompt = "3-second pause before eating — Bismillah, calm gratitude, and full presence before the first bite.",
-                    tradition = "Islam · Presence",
+                    prompt = "Take a 3-second pause before eating — gratitude, intention, and full presence before the first bite.",
+                    tradition = "Presence · Meal",
                     alertStyle = "gentle",
                     enabled = true
                 )
             ),
-            stats = VesselStats()
+            stats = VesselStats(dailyCounts = mapOf(today to 0))
         )
     }
 
@@ -194,14 +372,34 @@ Here is my brain dump:
         tmp.renameTo(file)
     }
 
-    private fun toJson(s: VesselState): JSONObject = JSONObject().apply {
+    fun toJson(s: VesselState): JSONObject = JSONObject().apply {
         put("xp", s.xp)
         put("level", s.level)
         put("selfTrust", s.selfTrust)
+        put("weeklyGoal", s.weeklyGoal)
         put("quietMode", s.quietMode)
         put("morningFirstOpenEnabled", s.morningFirstOpenEnabled)
         put("lastMorningAnchorDate", s.lastMorningAnchorDate)
         put("gemUrl", s.gemUrl)
+        put("cloudSyncUrl", s.cloudSyncUrl)
+        put("cloudSyncToken", s.cloudSyncToken)
+        put("lastSyncLabel", s.lastSyncLabel)
+        put("activeBelief", s.activeBelief)
+
+        put("beliefReceipts", JSONArray().apply {
+            s.beliefReceipts.forEach { r ->
+                put(JSONObject().apply {
+                    put("id", r.id)
+                    put("text", r.text)
+                    put("dateKey", r.dateKey)
+                    put("timeLabel", r.timeLabel)
+                })
+            }
+        })
+
+        put("breakBoxItems", JSONArray().apply {
+            s.breakBoxItems.forEach { put(it) }
+        })
 
         put("tasks", JSONArray().apply {
             s.tasks.forEach { t ->
@@ -215,6 +413,9 @@ Here is my brain dump:
                     put("alertStyle", t.alertStyle)
                     put("skips", t.skips)
                     put("done", t.done)
+                    put("completedAtMillis", t.completedAtMillis)
+                    put("completedDate", t.completedDate)
+                    put("completionMethod", t.completionMethod)
                 })
             }
         })
@@ -257,19 +458,34 @@ Here is my brain dump:
             }
         })
 
+        put("completionLog", JSONArray().apply {
+            s.completionLog.forEach { c ->
+                put(JSONObject().apply {
+                    put("id", c.id)
+                    put("taskId", c.taskId)
+                    put("title", c.title)
+                    put("category", c.category)
+                    put("method", c.method)
+                    put("dateKey", c.dateKey)
+                    put("timeLabel", c.timeLabel)
+                    put("timestamp", c.timestamp)
+                })
+            }
+        })
+
         put("stats", JSONObject().apply {
             put("completed", s.stats.completed)
             put("lockIns", s.stats.lockIns)
             put("fallbacksUsed", s.stats.fallbacksUsed)
             put("skipped", s.stats.skipped)
             put("anchorsReceived", s.stats.anchorsReceived)
-            put("excuses", JSONObject().apply {
-                s.stats.excuses.forEach { (k, v) -> put(k, v) }
-            })
+            put("scrollResets", s.stats.scrollResets)
+            put("excuses", JSONObject().apply { s.stats.excuses.forEach { (k, v) -> put(k, v) } })
+            put("dailyCounts", JSONObject().apply { s.stats.dailyCounts.forEach { (k, v) -> put(k, v) } })
         })
     }
 
-    private fun fromJson(o: JSONObject): VesselState {
+    fun fromJson(o: JSONObject): VesselState {
         val tasks = mutableListOf<VesselTask>()
         val tArr = o.optJSONArray("tasks") ?: JSONArray()
         for (i in 0 until tArr.length()) {
@@ -284,7 +500,10 @@ Here is my brain dump:
                     xp = t.optInt("xp", 40),
                     alertStyle = t.optString("alertStyle", "strong"),
                     skips = t.optInt("skips", 0),
-                    done = t.optBoolean("done", false)
+                    done = t.optBoolean("done", false),
+                    completedAtMillis = t.optLong("completedAtMillis", 0L),
+                    completedDate = t.optString("completedDate", ""),
+                    completionMethod = t.optString("completionMethod", "")
                 )
             )
         }
@@ -331,30 +550,90 @@ Here is my brain dump:
             )
         }
 
+        val receipts = mutableListOf<BeliefReceipt>()
+        val rArr = o.optJSONArray("beliefReceipts") ?: JSONArray()
+        for (i in 0 until rArr.length()) {
+            val r = rArr.getJSONObject(i)
+            receipts.add(
+                BeliefReceipt(
+                    id = r.optString("id"),
+                    text = r.optString("text"),
+                    dateKey = r.optString("dateKey", todayKey()),
+                    timeLabel = r.optString("timeLabel", "")
+                )
+            )
+        }
+
+        val breakBox = mutableListOf<String>()
+        val bArr = o.optJSONArray("breakBoxItems")
+        if (bArr != null && bArr.length() > 0) {
+            for (i in 0 until bArr.length()) breakBox.add(bArr.getString(i))
+        } else {
+            breakBox.addAll(
+                listOf(
+                    "Step outside for 2 minutes of fresh air",
+                    "Cold water splash on face + 3 slow breaths",
+                    "2 pull-ups or stretch shoulders for 30 seconds"
+                )
+            )
+        }
+
+        val compLog = mutableListOf<CompletionEntry>()
+        val cArr = o.optJSONArray("completionLog") ?: JSONArray()
+        for (i in 0 until cArr.length()) {
+            val c = cArr.getJSONObject(i)
+            compLog.add(
+                CompletionEntry(
+                    id = c.optString("id"),
+                    taskId = c.optString("taskId"),
+                    title = c.optString("title"),
+                    category = c.optString("category", "quest"),
+                    method = c.optString("method", "done"),
+                    dateKey = c.optString("dateKey", todayKey()),
+                    timeLabel = c.optString("timeLabel", ""),
+                    timestamp = c.optLong("timestamp", 0L)
+                )
+            )
+        }
+
         val stObj = o.optJSONObject("stats") ?: JSONObject()
         val exObj = stObj.optJSONObject("excuses") ?: JSONObject()
         val excuses = mutableMapOf<String, Int>()
         exObj.keys().forEach { k -> excuses[k] = exObj.optInt(k, 0) }
 
+        val dcObj = stObj.optJSONObject("dailyCounts") ?: JSONObject()
+        val dailyCounts = mutableMapOf<String, Int>()
+        dcObj.keys().forEach { k -> dailyCounts[k] = dcObj.optInt(k, 0) }
+
         return VesselState(
             xp = o.optInt("xp", 0),
             level = o.optInt("level", 1),
             selfTrust = o.optInt("selfTrust", 0),
+            weeklyGoal = o.optInt("weeklyGoal", 24).coerceAtLeast(7),
             quietMode = o.optBoolean("quietMode", false),
             morningFirstOpenEnabled = o.optBoolean("morningFirstOpenEnabled", true),
             lastMorningAnchorDate = o.optString("lastMorningAnchorDate", ""),
             gemUrl = o.optString("gemUrl", ""),
+            cloudSyncUrl = o.optString("cloudSyncUrl", ""),
+            cloudSyncToken = o.optString("cloudSyncToken", ""),
+            lastSyncLabel = o.optString("lastSyncLabel", ""),
+            activeBelief = o.optString("activeBelief", "When I give myself my word, it gets done."),
+            beliefReceipts = receipts,
+            breakBoxItems = breakBox,
             tasks = tasks,
             vault = vault,
             promises = promises,
             anchors = anchors,
+            completionLog = compLog,
             stats = VesselStats(
                 completed = stObj.optInt("completed", 0),
                 lockIns = stObj.optInt("lockIns", 0),
                 fallbacksUsed = stObj.optInt("fallbacksUsed", 0),
                 skipped = stObj.optInt("skipped", 0),
                 anchorsReceived = stObj.optInt("anchorsReceived", 0),
-                excuses = excuses
+                scrollResets = stObj.optInt("scrollResets", 0),
+                excuses = excuses,
+                dailyCounts = dailyCounts
             )
         )
     }
